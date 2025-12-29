@@ -1,0 +1,206 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Random Scripture Emailer</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; }
+    h1 { margin-bottom: 8px; }
+    .box { border: 1px solid #ccc; padding: 18px; border-radius: 10px; }
+    .row { margin: 14px 0; }
+    .muted { color: #555; font-size: 0.95rem; }
+    input[type="email"] { width: 100%; padding: 10px; font-size: 1rem; box-sizing: border-box; }
+    #books label { display: block; margin: 6px 0; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+    button { padding: 10px 14px; font-size: 1rem; cursor: pointer; }
+    .status { margin-top: 12px; white-space: pre-wrap; }
+    .error { color: #b00020; }
+    .ok { color: #0b6b0b; }
+    .divider { height: 1px; background: #eee; margin: 18px 0; }
+    .inline { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    select { padding: 8px; font-size: 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Random Scripture Emailer</h1>
+  <div class="muted">Choose books, set a schedule, and subscribe. You can also send one immediately.</div>
+
+  <div class="box">
+    <div class="row">
+      <label for="email"><strong>Email to send to:</strong></label><br/>
+      <input id="email" type="email" placeholder="you@example.com" />
+    </div>
+
+    <div class="row">
+      <strong>Select books to draw from:</strong>
+      <div id="books" class="row"></div>
+      <div class="muted">Tip: Select at least one book.</div>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="row">
+      <strong>Schedule:</strong>
+      <div class="row">
+        <label>
+          <input type="radio" name="freq" value="daily" checked />
+          Daily
+        </label>
+        <label style="margin-left: 12px;">
+          <input type="radio" name="freq" value="weekly" />
+          Weekly
+        </label>
+      </div>
+
+      <div id="weeklyOpts" class="row" style="display:none;">
+        <div class="inline">
+          <label for="dow"><strong>Day of week:</strong></label>
+          <select id="dow">
+            <option value="0">Monday</option>
+            <option value="1">Tuesday</option>
+            <option value="2">Wednesday</option>
+            <option value="3">Thursday</option>
+            <option value="4">Friday</option>
+            <option value="5">Saturday</option>
+            <option value="6">Sunday</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="muted">
+        Daily subscriptions send every day. Weekly subscriptions send on the selected day.
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="subscribeBtn">Save subscription</button>
+      <button id="sendNowBtn">Send one now</button>
+    </div>
+
+    <div id="status" class="status"></div>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById("status");
+
+    function setStatus(msg, kind) {
+      statusEl.textContent = msg || "";
+      statusEl.className = "status " + (kind || "");
+    }
+
+    async function loadBooks() {
+      setStatus("Loading books...", "");
+      const res = await fetch("/api/books");
+      if (!res.ok) throw new Error("Failed to load books.");
+      const data = await res.json();
+
+      const container = document.getElementById("books");
+      container.innerHTML = "";
+
+      data.books.forEach(b => {
+        const safeId = "b_" + b.replace(/[^a-z0-9]/gi, "_");
+        const div = document.createElement("div");
+        div.innerHTML = `
+          <label>
+            <input type="checkbox" value="${b}" id="${safeId}" checked />
+            ${b}
+          </label>
+        `;
+        container.appendChild(div);
+      });
+
+      setStatus("", "");
+    }
+
+    function selectedBooks() {
+      return [...document.querySelectorAll("#books input[type=checkbox]:checked")]
+        .map(x => x.value);
+    }
+
+    function getFrequency() {
+      return document.querySelector('input[name="freq"]:checked').value;
+    }
+
+    function getPayloadBase() {
+      const email = document.getElementById("email").value.trim();
+      const books = selectedBooks();
+      const frequency = getFrequency();
+      const dayOfWeek = (frequency === "weekly")
+        ? parseInt(document.getElementById("dow").value, 10)
+        : null;
+
+      return { email, books, frequency, dayOfWeek };
+    }
+
+    function validateBase({ email, books, frequency, dayOfWeek }) {
+      if (!email || !email.includes("@")) return "Please enter a valid email address.";
+      if (!books || books.length === 0) return "Please select at least one book.";
+      if (frequency === "weekly" && (dayOfWeek === null || Number.isNaN(dayOfWeek))) {
+        return "Please select a day of week for weekly scheduling.";
+      }
+      return null;
+    }
+
+    // Toggle weekly options UI
+    document.querySelectorAll('input[name="freq"]').forEach(r => {
+      r.addEventListener("change", () => {
+        document.getElementById("weeklyOpts").style.display =
+          (getFrequency() === "weekly") ? "block" : "none";
+      });
+    });
+
+    document.getElementById("subscribeBtn").addEventListener("click", async () => {
+      const payload = getPayloadBase();
+      const err = validateBase(payload);
+      if (err) return setStatus(err, "error");
+
+      setStatus("Saving subscription...", "");
+
+      try {
+        const res = await fetch("/api/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Subscription save failed.");
+
+        setStatus("Subscription saved successfully.", "ok");
+      } catch (e) {
+        setStatus("Error: " + e.message, "error");
+      }
+    });
+
+    document.getElementById("sendNowBtn").addEventListener("click", async () => {
+      const base = getPayloadBase();
+      const err = validateBase(base);
+      if (err) return setStatus(err, "error");
+
+      // For send-now, backend expects { email, books } only
+      const payload = { email: base.email, books: base.books };
+
+      setStatus("Sending a scripture now...", "");
+
+      try {
+        const res = await fetch("/api/send-random-scripture", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Send failed.");
+
+        setStatus(`Sent! Reference: ${data.reference}`, "ok");
+      } catch (e) {
+        setStatus("Error: " + e.message, "error");
+      }
+    });
+
+    // Init
+    loadBooks().catch(e => setStatus("Error loading books: " + e.message, "error"));
+  </script>
+</body>
+</html>
